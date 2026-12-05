@@ -187,12 +187,6 @@ enabled=1
 gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary
 
-[uncharted]
-name=PS3LINUX Uncharted - ppc64
-baseurl=https://ps3linux.net/ps3linux-repos/uncharted/ppc64/
-enabled=1
-gpgcheck=1
-gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary
 EOF
 chroot $CHROOT_PATH /usr/bin/mkdir -pv /etc/systemd/system/getty@tty1.service.d || umounts
 cat > $CHROOT_PATH/etc/systemd/system/getty@tty1.service.d/autologin.conf << EOF || umounts
@@ -215,6 +209,7 @@ Run "ps3linux-install --help" for install script info.
 
 EOF
 chroot $CHROOT_PATH /usr/bin/echo "ps3live" > $CHROOT_PATH/etc/hostname || umounts
+chroot $CHROOT_PATH /usr/bin/echo "export PS1='\[\e[01;31m\]\h\[\e[01;34m\] \w $\[\e[00m\] '" >> $CHROOT_PATH/root/.bashrc || umounts
 chroot $CHROOT_PATH /usr/bin/echo 'KERNEL=="ps3vram", ACTION=="add", RUN+="/sbin/mkswap /dev/ps3vram", RUN+="/sbin/swapon -p 200 /dev/ps3vram"' > $CHROOT_PATH/etc/udev/rules.d/10-ps3vram.rules || umounts
 chroot $CHROOT_PATH /usr/bin/sed -i 's/SELINUX=enforcing/SELINUX=disabled/g' /etc/selinux/config || umounts
 chroot $CHROOT_PATH /usr/bin/mkdir -p /mnt/target || umounts
@@ -223,7 +218,7 @@ chroot $CHROOT_PATH /usr/bin/ssh-keygen -A || umounts
 cp -f $RESOURCES_PATH/RPM-GPG-KEY-ps3linux-primary $CHROOT_PATH/etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary || umounts
 cp -f $RESOURCES_PATH/ps3linux-install $CHROOT_PATH/usr/sbin/ps3linux-install || umounts
 cp -f $RESOURCES_PATH/ps3linux-install-gui $CHROOT_PATH/usr/sbin/ps3linux-install-gui || umounts
-rm -f $CHROOT_PATH/etc/yum.repos.d/fedora*
+rm -f $CHROOT_PATH/etc/yum.repos.d/fedora* || umounts
 
 chroot $CHROOT_PATH /usr/bin/systemctl set-default multi-user.target || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl mask fedora-import-state.service || umounts
@@ -277,6 +272,8 @@ chroot $CHROOT_PATH /usr/bin/systemctl mask debug-shell.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl enable zram-swap.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl enable sshd.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl enable chronyd.service || umounts
+chroot $CHROOT_PATH /usr/bin/systemctl enable NetworkManager.service || umounts
+chroot $CHROOT_PATH /usr/bin/systemctl enable NetworkManager-dispatcher.service || umounts
 
 # Unmount virtual filesystems from our ppc64 chroot
 umount $CHROOT_PATH/tmp
@@ -296,12 +293,10 @@ find $CHROOT_PATH/usr/lib64 -name '*.a' -delete
 
 # Build an initramfs image to handle mounting squashfs root and setup overlayfs
 mkdir -p $INITRAMFS_PATH/{dev,iso,lower,mnt,proc,run,sys,sysroot/{dev,proc,run,sys,tmp},tmp,usr/{bin,lib,lib64,sbin},upper/{upper,work}}
-pushd $INITRAMFS_PATH
-ln -s usr/bin bin
-ln -s usr/lib lib
-ln -s usr/lib64 lib64
-ln -s usr/sbin sbin
-popd
+ln -s usr/bin $INITRAMFS_PATH/bin
+ln -s usr/lib $INITRAMFS_PATH/lib
+ln -s usr/lib64 $INITRAMFS_PATH/lib64
+ln -s usr/sbin $INITRAMFS_PATH/sbin
 
 # Copy kernel module(s) from our kernel build into initramfs and chroot directories
 mkdir -p $INITRAMFS_PATH/lib/modules
@@ -331,23 +326,19 @@ cp -f $CHROOT_PATH/lib64/libpthread-2.27.so $INITRAMFS_PATH/lib64/libpthread-2.2
 cp -f $CHROOT_PATH/lib64/libpcre2-8.so.0.7.0 $INITRAMFS_PATH/lib64/libpcre2-8.so.0.7.0
 cp -f $CHROOT_PATH/lib64/libdl-2.27.so $INITRAMFS_PATH/lib64/libdl-2.27.so
 cp -f $CHROOT_PATH/lib64/libtinfo.so.6.1 $INITRAMFS_PATH/lib64/libtinfo.so.6.1
-pushd $INITRAMFS_PATH/usr/bin
-ln -s bash sh
-popd
+ln -s bash $INITRAMFS_PATH/usr/bin/sh
 
 # Create necessary library symlinks
-pushd $INITRAMFS_PATH/lib64
-ln -s libmount.so.1.1.0 libmount.so.1
-ln -s libblkid.so.1.1.0 libblkid.so.1
-ln -s libuuid.so.1.3.0 libuuid.so.1
-ln -s librt-2.27.so librt.so.1
-ln -s libc-2.27.so libc.so.6
-ln -s ld-2.27.so ld64.so.1
-ln -s libpthread-2.27.so libpthread.so.0
-ln -s libpcre2-8.so.0.7.0 libpcre2-8.so.0
-ln -s libdl-2.27.so libdl.so.2
-ln -s libtinfo.so.6.1 libtinfo.so.6
-popd
+ln -s libmount.so.1.1.0 $INITRAMFS_PATH/lib64/libmount.so.1
+ln -s libblkid.so.1.1.0 $INITRAMFS_PATH/lib64/libblkid.so.1
+ln -s libuuid.so.1.3.0 $INITRAMFS_PATH/lib64/libuuid.so.1
+ln -s librt-2.27.so $INITRAMFS_PATH/lib64/librt.so.1
+ln -s libc-2.27.so $INITRAMFS_PATH/lib64/libc.so.6
+ln -s ld-2.27.so $INITRAMFS_PATH/lib64/ld64.so.1
+ln -s libpthread-2.27.so $INITRAMFS_PATH/lib64/libpthread.so.0
+ln -s libpcre2-8.so.0.7.0 $INITRAMFS_PATH/lib64/libpcre2-8.so.0
+ln -s libdl-2.27.so $INITRAMFS_PATH/lib64/libdl.so.2
+ln -s libtinfo.so.6.1 $INITRAMFS_PATH/lib64/libtinfo.so.6
 
 # Create directory that will become our finished live ISO
 mkdir -p $LIVE_ISO_PATH/{boot,etc,LiveOS}
@@ -361,8 +352,8 @@ popd
 cp -f $(pwd)/linux-$KVER/arch/powerpc/boot/zImage $LIVE_ISO_PATH/boot/vmlinuz
 cp -f $RESOURCES_PATH/yaboot.conf $LIVE_ISO_PATH/etc/yaboot.conf
 
-# Set root password to 'HACKTHEPLANET'
-chmod 777 $CHROOT_PATH/etc/shadow
+# Set root password to HACKTHEPLANET
+chmod 600 $CHROOT_PATH/etc/shadow
 sed -i 's|^root:[^:]*|root:$6$vLkcNQWDPD.b.sYD$IoVAZ/yNz6l/MSb5d1CfzBZqD.9FenbkFBD0PMc2op9yjX/QVlhw1L4yS3K9PITrnDjcKTLzLpe6cHIEG42FF1|' $CHROOT_PATH/etc/shadow
 chmod 000 $CHROOT_PATH/etc/shadow
 
@@ -377,7 +368,6 @@ if [ "$KEEP" -eq 0 ]; then
     rm -rf $CHROOT_PATH
 fi
 
-echo ""
 echo "Done."
 echo "Live ISO image is PS3LINUX_Live_ISO.iso."
 echo ""

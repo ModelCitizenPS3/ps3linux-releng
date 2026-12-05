@@ -40,6 +40,18 @@ Suggested layout: Name          Type         Size
 EOF
 }
 
+# Call this function if a command fails while chroot virtual filesystems are mounted
+umounts() {
+    umount /mnt/target/tmp
+    umount /mnt/target/run
+    umount /mnt/target/dev/pts
+    umount /mnt/target/dev
+    umount /mnt/target/sys
+    umount /mnt/target/proc
+    echo "Command failed. Unmounted virtual filesystemd from chroot."
+    exit 1
+}
+
 # Check if we have root privileges
 if [ $(id -u) -ne 0 ]; then
     echo "Error: This script must be run as root." >&2
@@ -123,6 +135,17 @@ fi
 mkfs -t ext4 /dev/ps3dd$ROOT_PART
 mount -t ext4 /dev/ps3dd$ROOT_PART /mnt/target
 
+# Enable repo for release
+cat >> /etc/yum.repos.d/ps3linux.repo << EOF
+[uncharted]
+name=PS3LINUX Uncharted - ppc64
+baseurl=https://ps3linux.net/ps3linux-repos/uncharted/ppc64/
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary
+EOF
+
+echo ""
 echo "Building dnf metadata cache. This can take several minutes..."
 echo ""
 
@@ -139,38 +162,37 @@ mount -t tmpfs tmpfs /mnt/target/run
 mount -t tmpfs tmpfs /mnt/target/tmp
 
 # Create fstab and enable network in chroot
-cat > /mnt/target/etc/fstab << EOF
+cat > /mnt/target/etc/fstab << EOF || umounts
 /dev/ps3dd$ROOT_PART / ext4 noatime 0 1
 /dev/ps3dd$SWAP_PART none swap pri=1 0 0
 spufs /spu spufs defaults 0 0
 EOF
-echo "nameserver 8.8.8.8" > /mnt/target/etc/resolv.conf
-echo "nameserver 8.8.4.4" >> /mnt/target/etc/resolv.conf
+echo "nameserver 8.8.8.8" > /mnt/target/etc/resolv.conf || umounts
+echo "nameserver 8.8.4.4" >> /mnt/target/etc/resolv.conf || umounts
 
 # Install core package group
-dnf -y --installroot=/mnt/target groupinstall core
+dnf -y --installroot=/mnt/target groupinstall core || umounts
 
 # Prepare bootloader config file
-cat > /mnt/target/etc/yaboot.conf << EOF
+cat > /mnt/target/etc/yaboot.conf << EOF || umounts
 boot=$BOOT_DEV
 partition=$ROOT_PART
 EOF
 
 # Install kernel and additional packages
-dnf -y --installroot=/mnt/target install kernel kernel-core kernel-modules kernel-headers chrony bash-completion nfs-utils vim nano sed
+dnf -y --installroot=/mnt/target install kernel kernel-core kernel-modules kernel-headers NetworkManager-wifi NetworkManager-tui wpa_supplicant linux-firmware iw rfkill ca-certificates wireless-tools chrony bash-completion nfs-utils vim nano sed || umounts
 
 # Complete bootloader config file yaboot.conf
-sed -i "s|append=\"\"|append=\"video=ps3fb:mode:1669 root=/dev/ps3dd$ROOT_PART\"|" /mnt/target/etc/yaboot.conf
+sed -i "s|append=\"\"|append=\"video=ps3fb:mode:1669 root=/dev/ps3dd$ROOT_PART\"|" /mnt/target/etc/yaboot.conf || umounts
 
 # Set hostname
-echo "$HOST_NAME" > /mnt/target/etc/hostname
+echo "$HOST_NAME" > /mnt/target/etc/hostname || umounts
 
 # Configure root's bashrc file
-cat >> /mnt/target/root/.bashrc << EOF
+cat >> /mnt/target/root/.bashrc << EOF || umounts
 
 alias ll='ls -lh --color=auto'
 alias lla='ls -lah --color=auto'
-alias grep='grep --color=always'
 
 PS1='\[\e[01;31m\]\h\[\e[01;34m\] \w $\[\e[00m\] '
 EDITOR=vim
@@ -178,13 +200,13 @@ export PS1 EDITOR
 EOF
 
 # Disable selinux
-sed -i 's/SELINUX=enforcing/SELINUX=disabled/g' /mnt/target/etc/selinux/config
+sed -i 's/SELINUX=enforcing/SELINUX=disabled/g' /mnt/target/etc/selinux/config || umounts
 
 # Enable ps3vram swap
-echo "ps3vram" > /mnt/target/etc/modules-load.d/ps3vram.conf
-echo 'KERNEL=="ps3vram", ACTION=="add", RUN+="/sbin/mkswap /dev/ps3vram", RUN+="/sbin/swapon -p 2 /dev/ps3vram"' > /mnt/target/etc/udev/rules.d/10-ps3vram.rules
+echo "ps3vram" > /mnt/target/etc/modules-load.d/ps3vram.conf || umounts
+echo 'KERNEL=="ps3vram", ACTION=="add", RUN+="/sbin/mkswap /dev/ps3vram", RUN+="/sbin/swapon -p 2 /dev/ps3vram"' > /mnt/target/etc/udev/rules.d/10-ps3vram.rules || umounts
 
-cat > /mnt/target/etc/sysctl.d/98-ps3linux.conf << EOF
+cat > /mnt/target/etc/sysctl.d/98-ps3linux.conf << EOF || umounts
 kernel.yama.ptrace_scope = 1
 vm.min_free_kbytes = 4096
 vm.watermark_scale_factor = 50
@@ -194,19 +216,10 @@ net.core.wmem_max=262144
 net.ipv4.tcp_rmem = 4096 65536 262144
 EOF
 
-# Configure eth0 for systemd networking
-cat > /mnt/target/etc/systemd/network/10-eth0.network << EOF
-[Match]
-Name=eth0
-
-[Network]
-DHCP=yes
-EOF
-
 # Remove dnf caches
-dnf --installroot=/mnt/target clean all
+dnf --installroot=/mnt/target clean all || umounts
 
-# Copy some X11 configs from the live session
+# Some X11 configs
 cat > /mnt/target/etc/X11/xorg.conf.d/99-ps3linux.conf << EOF || umounts
 Section "ServerFlags"
     Option          "Xinerama" "0"
@@ -218,26 +231,26 @@ EndSection
 EOF
 
 # Set initial systemd services
-chroot /mnt/target /usr/bin/systemctl set-default multi-user.target
-chroot /mnt/target /usr/bin/systemctl enable systemd-networkd.service
-chroot /mnt/target /usr/bin/systemctl enable chronyd.service
-chroot /mnt/target /usr/bin/systemctl enable sshd.service
-chroot /mnt/target /usr/bin/systemctl disable systemd-networkd.socket
-chroot /mnt/target /usr/bin/systemctl disable NetworkManager-wait-online.service
-chroot /mnt/target /usr/bin/systemctl disable NetworkManager-dispatcher.service
-chroot /mnt/target /usr/bin/systemctl disable NetworkManager.service
-chroot /mnt/target /usr/bin/systemctl disable firewalld.service
-chroot /mnt/target /usr/bin/systemctl disable sssd-secrets.socket
-chroot /mnt/target /usr/bin/systemctl disable sssd.service
-chroot /mnt/target /usr/bin/systemctl disable timedatex.service
-chroot /mnt/target /usr/bin/systemctl disable auditd.service
-chroot /mnt/target /usr/bin/systemctl disable dnf-makecache.timer
+chroot /mnt/target /usr/bin/systemctl set-default multi-user.target || umounts
+chroot /mnt/target /usr/bin/systemctl enable NetworkManager.service || umounts
+chroot /mnt/target /usr/bin/systemctl enable NetworkManager-dispatcher.service || umounts
+chroot /mnt/target /usr/bin/systemctl enable chronyd.service || umounts
+chroot /mnt/target /usr/bin/systemctl enable sshd.service || umounts
+chroot /mnt/target /usr/bin/systemctl disable NetworkManager-wait-online.service || umounts
+chroot /mnt/target /usr/bin/systemctl disable systemd-networkd.service || umounts
+chroot /mnt/target /usr/bin/systemctl disable systemd-networkd.socket || umounts
+chroot /mnt/target /usr/bin/systemctl disable firewalld.service || umounts
+chroot /mnt/target /usr/bin/systemctl disable sssd-secrets.socket || umounts
+chroot /mnt/target /usr/bin/systemctl disable sssd.service || umounts
+chroot /mnt/target /usr/bin/systemctl disable timedatex.service || umounts
+chroot /mnt/target /usr/bin/systemctl disable auditd.service || umounts
+chroot /mnt/target /usr/bin/systemctl disable dnf-makecache.timer || umounts
 
 # Set root password
-echo ""
-echo "Set a root password."
-echo ""
-chroot /mnt/target /usr/bin/passwd root
+echo "" || umounts
+echo "Set a root password." || umounts
+echo "" || umounts
+chroot /mnt/target /usr/bin/passwd root || umounts
 
 # Unmount filesystems
 umount /mnt/target/tmp
