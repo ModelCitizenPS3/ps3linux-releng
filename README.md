@@ -1,8 +1,8 @@
 # PS3LINUX Release Engineering
 
-This is just a place for me to store what scripts and configs I use for building live Linux media that boots on the Playstation 3 (via the petitboot bootloader). PS3LINUX is a fork of Fedora 28 (ppc64) with optimizations for the PS3 as well as any updates I package and serve from my personal rpm repo hosted here: [https://ps3linux.net/ps3linux-repos](https://ps3linux.net/ps3linux-repos/).
+This is just a place for me to store what scripts and configs I use for building live Linux media that boots on the Playstation 3 (via the petitboot bootloader). PS3LINUX is a fork of Fedora 28 (ppc64) with optimizations for the PS3 as well as any updates I package and serve from my personal rpm repos hosted here: [https://ps3linux.net/ps3linux-repos](https://ps3linux.net/ps3linux-repos/).
 
-If you are interested in developing for PS3LINUX but do not have a dedicated Linux PS3 like I do, then this is the place you want to be. My `PS3LINUX_Live_ISO_gen.sh` script, when run with the `--keep` argument, creates two directories you can chroot into for developing rpm packages for PS3LINUX (`PS3LINUX_ppc64_chroot_kept` and `PS3LINUX_x86_64_chroot_kept`). PS3LINUX_ppc64_chroot_kept is a vanilla Fedora 28 (ppc64) environment suitable for developing rpm packages for PS3LINUX and PS3LINUX_x86_64_chroot_kept is a vanilla Fedora 28 (x86_64) environment that can be used for cross compiling kernel packages (which is much faster than building kernels in the ppc64 chroot).
+If you are interested in developing for PS3LINUX but do not have a dedicated Linux PS3 like I do, then this is the place you want to be. My `PS3LINUX_Live_ISO_gen.sh` script, when run with the `--keep` argument, creates a directory you can chroot into for developing rpm packages for PS3LINUX (`PS3LINUX_ppc64_chroot`). PS3LINUX_ppc64_chroot is a vanilla Fedora 28 (ppc64) environment suitable for developing rpm packages for PS3LINUX.
 
 ### Dependencies
 

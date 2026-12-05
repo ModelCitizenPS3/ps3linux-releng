@@ -1,0 +1,97 @@
+#!/usr/bin/python3
+import tkinter as tk
+from tkinter import ttk
+
+
+class Page(ttk.Frame):
+    title = ""
+
+    def __init__(self, parent, state):
+        super().__init__(parent)
+        self.state = state
+
+    def on_show(self):
+        pass
+
+    def validate(self):
+        return True
+
+
+class WelcomePage(Page):
+    title = "Welcome"
+
+    def __init__(self, parent, state):
+        super().__init__(parent, state)
+        ttk.Label(self, wraplength=520,
+                  text="This will install PS3 Linux on your system.").pack(pady=20)
+
+
+class HostnamePage(Page):
+    title = "Network"
+
+    def __init__(self, parent, state):
+        super().__init__(parent, state)
+        ttk.Label(self, text="Hostname:").pack(pady=(20, 4))
+        self.var = tk.StringVar(value="localhost")
+        ttk.Entry(self, textvariable=self.var).pack()
+
+    def validate(self):
+        name = self.var.get().strip()
+        if not name:
+            return False
+        self.state["hostname"] = name
+        return True
+
+
+class Installer(tk.Tk):
+    PAGES = [WelcomePage, HostnamePage]
+
+    def __init__(self):
+        super().__init__(className="ps3installer")
+        self.geometry("640x480")
+        self.resizable(False, False)
+        self.state = {}
+
+        self.header = ttk.Label(self, font=("sans", 16, "bold"))
+        self.header.pack(pady=10)
+
+        self.body = ttk.Frame(self)
+        self.body.pack(fill="both", expand=True)
+
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", padx=10, pady=10)
+        self.back = ttk.Button(bar, text="Back", command=self.go_back)
+        self.back.pack(side="left")
+        self.next = ttk.Button(bar, text="Next", command=self.go_next)
+        self.next.pack(side="right")
+
+        self.pages = [P(self.body, self.state) for P in self.PAGES]
+        self.index = 0
+        self.show(0)
+
+    def show(self, i):
+        for p in self.pages:
+            p.pack_forget()
+        self.index = i
+        page = self.pages[i]
+        page.pack(fill="both", expand=True)
+        self.header.config(text=page.title)
+        self.back.state(["!disabled"] if i > 0 else ["disabled"])
+        self.next.config(text="Install" if i == len(self.pages) - 1 else "Next")
+        page.on_show()
+
+    def go_next(self):
+        if not self.pages[self.index].validate():
+            return
+        if self.index < len(self.pages) - 1:
+            self.show(self.index + 1)
+        else:
+            print("Would install with:", self.state)
+
+    def go_back(self):
+        self.show(self.index - 1)
+
+
+if __name__ == "__main__":
+    Installer().mainloop()
+
