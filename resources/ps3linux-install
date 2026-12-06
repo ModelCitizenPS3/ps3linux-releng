@@ -137,9 +137,9 @@ mount -t ext4 /dev/ps3dd$ROOT_PART /mnt/target
 
 # Enable repo for release
 cat >> /etc/yum.repos.d/ps3linux.repo << EOF
-[uncharted]
-name=PS3LINUX Uncharted - ppc64
-baseurl=https://ps3linux.net/ps3linux-repos/uncharted/ppc64/
+[bulletstorm]
+name=PS3LINUX Bulletstorm - ppc64
+baseurl=https://ps3linux.net/ps3linux-repos/bulletstorm/ppc64/
 enabled=1
 gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary
