@@ -4,12 +4,13 @@ set -eo pipefail
 
 # Variables
 KEEP=0
-KVER=6.18.62
+JOBS=1
+KVER=6.18.64
 CHROOT_PATH=$(pwd)/PS3LINUX_ppc64_chroot
 LIVE_ISO_PATH=$(pwd)/PS3LINUX_Live_ISO
 INITRAMFS_PATH=$(pwd)/initramfs
 RESOURCES_PATH=$(pwd)/resources
-EXCLUDES=plymouth,sssd-common,firewalld,audit,grubby,openssh-clients,dnf-plugins-core,dracut-config-rescue
+EXCLUDES=plymouth,sssd,sssd-common,firewalld,audit,grubby,openssh-clients,dnf-plugins-core,dracut-config-rescue,policycoreutils,selinux-policy-targeted,ppc64-utils,dracut-config-generic,initial-setup,uboot-images-armv7,uboot-images-armv8,uboot-tools,plymouth-system-theme,xorg-x11-drv-geode
 
 # Usage message
 usage() {
@@ -19,6 +20,9 @@ Usage: PS3LINUX_Live_ISO_gen.sh [options]
 Options:
     --keep      Do not delete the ppc64 chroot directory generated during the build.
                 You can use this chroot for developing and packaging software for PS3LINUX.
+
+    --jobs N    Compile kernel wih N parallel jobs. Default is N=1.
+
     --help      Show this help
 
 EOF
@@ -43,17 +47,27 @@ if [ $(id -u) -ne 0 ]; then
 fi
 
 # Parse command line arguments
-for arg in "$@"; do
-    case "$arg" in
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --keep)
             KEEP=1
+            shift 1
+            ;;
+        --jobs)
+            if [[ -z "$2" || "$2" == -* ]]; then
+                echo "Error: --jobs requires a numeric argument." >&2
+                usage
+                exit 1
+            fi
+            JOBS="$2"
+            shift 2
             ;;
         --help)
             usage
             exit 0
             ;;
         *)
-            echo "Error. Unknown argument: $arg"
+            echo "Error. Unknown argument: $1"
             usage
             exit 1
             ;;
@@ -118,7 +132,7 @@ patch -p1 < $RESOURCES_PATH/0001-ps3stor-multiple-regions.patch
 patch -p1 < $RESOURCES_PATH/0002-spufs-fix-deadlock-and-dir-lifetimes.patch
 cp -f $RESOURCES_PATH/config-live .config
 ARCH=powerpc CROSS_COMPILE=powerpc64-linux-gnu- make olddefconfig
-ARCH=powerpc CROSS_COMPILE=powerpc64-linux-gnu- make zImage modules
+ARCH=powerpc CROSS_COMPILE=powerpc64-linux-gnu- make -j$JOBS zImage modules
 ARCH=powerpc CROSS_COMPILE=powerpc64-linux-gnu- INSTALL_MOD_PATH=$(pwd)/../kmods INSTALL_MOD_STRIP=1 make modules_install
 popd
 
@@ -139,18 +153,15 @@ mount -t tmpfs tmpfs $CHROOT_PATH/tmp
 # Some packages look for this file 
 touch $CHROOT_PATH/etc/fstab || umounts
 
-# Install dnf package manager into chroot directory
-dnf -y --releasever=28 --forcearch=ppc64 --disable-repo=* --enable-repo=fedora --setopt=install_weak_deps=False --setopt=tsflags=nodocs --installroot=$CHROOT_PATH --exclude=$EXCLUDES install dnf || umounts
-
-# Enable networking for chroot
+# Enable networking in chroot
 echo "nameserver 8.8.8.8" > $CHROOT_PATH/etc/resolv.conf || umounts
 echo "nameserver 8.8.4.4" >> $CHROOT_PATH/etc/resolv.conf || umounts
 
-# Install "core" dnf package group inside chroot directory
-chroot $CHROOT_PATH /usr/bin/dnf -y --releasever=28 --forcearch=ppc64 --disablerepo=* --enablerepo=fedora --setopt=install_weak_deps=False --setopt=tsflags=nodocs --exclude=$EXCLUDES groupinstall core base-x || umounts
+# Install dnf package manager into chroot directory
+dnf -y --releasever=28 --forcearch=ppc64 --disable-repo=* --enable-repo=fedora --setopt=install_weak_deps=False --setopt=tsflags=nodocs --installroot=$CHROOT_PATH --exclude=$EXCLUDES install dnf || umounts
 
-# Install additional packages we want to have available in our live image and delete dnf's caches
-chroot $CHROOT_PATH /usr/bin/dnf -y --releasever=28 --forcearch=ppc64 --disablerepo=* --enablerepo=fedora --setopt=install_weak_deps=False --setopt=tsflags=nodocs --exclude=$EXCLUDES install udisks2-zram bash-completion vi nano lynx chrony NetworkManager-wifi NetworkManager-tui wpa_supplicant linux-firmware iw rfkill ca-certificates wireless-tools python3 python3-tkinter openssh || umounts
+# Install packages
+chroot $CHROOT_PATH /usr/bin/dnf -y --releasever=28 --forcearch=ppc64 --disablerepo=* --enablerepo=fedora --setopt=install_weak_deps=False --setopt=tsflags=nodocs --exclude=$EXCLUDES install basesystem bash coreutils curl dhcp-client dnf-yum e2fsprogs filesystem glibc hostname initscripts iproute iputils kbd less man-db ncurses openssh-server parted passwd procps-ng rootfiles rpm setup shadow-utils sudo systemd util-linux vim-minimal NetworkManager glx-utils mesa-dri-drivers xorg-x11-drv-ati xorg-x11-drv-fbdev xorg-x11-drv-libinput xorg-x11-drv-nouveau xorg-x11-drv-qxl xorg-x11-drv-wacom xorg-x11-server-Xorg xorg-x11-utils xorg-x11-xauth xorg-x11-xinit udisks2-zram bash-completion nano lynx chrony NetworkManager-wifi NetworkManager-tui wpa_supplicant linux-firmware iw rfkill ca-certificates wireless-tools python3 python3-tkinter tigervnc-server-minimal xorg-x11-xkb-utils xkeyboard-config openbox xorg-x11-fonts-misc dejavu-sans-fonts feh xterm gparted htop terminus-fonts-console || umounts
 chroot $CHROOT_PATH /usr/bin/dnf clean all || umounts
 
 # Additional configurations for the live session
@@ -159,7 +170,7 @@ cat > $CHROOT_PATH/usr/sbin/zram-swap.sh << EOF || umounts
 
 set -e
 
-echo "lzo-rle" > /sys/block/zram0/comp_algorithm
+echo "lz4" > /sys/block/zram0/comp_algorithm
 echo 134217728 > /sys/block/zram0/disksize
 mkswap /dev/zram0
 swapon -p 100 /dev/zram0
@@ -187,14 +198,21 @@ enabled=1
 gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary
 
+[bulletstorm]
+name=PS3LINUX Bulletstorm - ppc64
+baseurl=https://ps3linux.net/ps3linux-repos/bulletstorm/ppc64/
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary
 EOF
-chroot $CHROOT_PATH /usr/bin/mkdir -pv /etc/systemd/system/getty@tty1.service.d || umounts
+chroot $CHROOT_PATH /usr/bin/mkdir -p /etc/systemd/system/getty@tty1.service.d || umounts
 cat > $CHROOT_PATH/etc/systemd/system/getty@tty1.service.d/autologin.conf << EOF || umounts
 [Service]
 ExecStart=
 ExecStart=-/sbin/agetty --autologin root --noclear %I linux
 EOF
 cat > $CHROOT_PATH/etc/sysctl.d/98-ps3linux.conf << EOF || umounts
+vm.swappiness = 10
 kernel.yama.ptrace_scope = 1
 vm.min_free_kbytes = 4096
 vm.watermark_scale_factor = 50
@@ -203,21 +221,60 @@ net.core.rmem_max = 262144
 net.core.wmem_max=262144
 net.ipv4.tcp_rmem = 4096 65536 262144
 EOF
-cp -f $RESOURCES_PATH/motd $CHROOT_PATH/etc/motd || umounts
-cat >> $CHROOT_PATH/etc/motd << EOF || umounts
-Run "ps3linux-install --help" for install script info.
+cat > $CHROOT_PATH/etc/X11/xorg.conf.d/99-ps3linux.conf << EOF || umounts
+Section "ServerFlags"
+    Option  "Xinerama" "0"
+    Option  "OffTime" "0"
+    Option  "BlankTime" "0"
+    Option  "SuspendTime" "0"
+    Option  "StandbyTime" "0"
+EndSection
+EOF
+cat > $CHROOT_PATH/etc/X11/vconsole.conf << EOF || umounts
+FONT="ter-124n"
+KEYMAP="us"
+EOF
+cat > $CHROOT_PATH/etc/X11/xinit/xinitrc << EOF || umounts
+. /etc/X11/xinit/xinitrc-common
+exec openbox-session
+EOF
+cat >> $CHROOT_PATH/etc/xdg/openbox/autostart << EOF || umounts
+feh --bg-center /usr/share/openbox/playstation-minimalism-1920x1080.jpg &
+/usr/bin/python3 /usr/sbin/ps3linux-install-gui.py &
+EOF
+cat > $CHROOT_PATH/etc/motd << EOF || umounts
+PS3LINUX (Bulletstorm) Live Net Install ISO
+
+***IMPORTANT***
+If you do not have a wired ethernet connection, you should
+configure and enable WIFI before running the net installer.
+
+Run "nmtui" to configure WIFI if needed.
+
+To run my PS3LINUX net installer in a GUI desktop, run "startx".
+
+To run the net installer and control it remotely via VNC, run "ps3linux-install-vnc.sh".
+You will need a VNC client to connect to the service; I reccomend TigerVNC.
+
+Have fun!
 
 EOF
 chroot $CHROOT_PATH /usr/bin/echo "ps3live" > $CHROOT_PATH/etc/hostname || umounts
+chroot $CHROOT_PATH /usr/bin/echo "ps3vram" > $CHROOT_PATH/etc/modules-load.d/ps3vram.conf || umounts
 chroot $CHROOT_PATH /usr/bin/echo "export PS1='\[\e[01;31m\]\h\[\e[01;34m\] \w $\[\e[00m\] '" >> $CHROOT_PATH/root/.bashrc || umounts
 chroot $CHROOT_PATH /usr/bin/echo 'KERNEL=="ps3vram", ACTION=="add", RUN+="/sbin/mkswap /dev/ps3vram", RUN+="/sbin/swapon -p 200 /dev/ps3vram"' > $CHROOT_PATH/etc/udev/rules.d/10-ps3vram.rules || umounts
-chroot $CHROOT_PATH /usr/bin/sed -i 's/SELINUX=enforcing/SELINUX=disabled/g' /etc/selinux/config || umounts
 chroot $CHROOT_PATH /usr/bin/mkdir -p /mnt/target || umounts
+chroot $CHROOT_PATH /usr/bin/mkdir -p /usr/share/ps3linux-install-gui || umounts
+chroot $CHROOT_PATH /usr/bin/mkdir -p /usr/share/openbox || umounts
 chroot $CHROOT_PATH /usr/bin/chmod 0755 /usr/sbin/zram-swap.sh || umounts
 chroot $CHROOT_PATH /usr/bin/ssh-keygen -A || umounts
 cp -f $RESOURCES_PATH/RPM-GPG-KEY-ps3linux-primary $CHROOT_PATH/etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary || umounts
-cp -f $RESOURCES_PATH/ps3linux-install $CHROOT_PATH/usr/sbin/ps3linux-install || umounts
-cp -f $RESOURCES_PATH/ps3linux-install-gui $CHROOT_PATH/usr/sbin/ps3linux-install-gui || umounts
+cp -f $RESOURCES_PATH/ps3linux-install.sh $CHROOT_PATH/usr/sbin/ps3linux-install.sh || umounts
+cp -f $RESOURCES_PATH/ps3linux-install-gui.py $CHROOT_PATH/usr/sbin/ps3linux-install-gui.py || umounts
+cp -f $RESOURCES_PATH/ps3linux-install-vnc.sh $CHROOT_PATH/usr/sbin/ps3linux-install-vnc.sh || umounts
+cp -f $RESOURCES_PATH/rc.xml $CHROOT_PATH/etc/xdg/openbox/rc.xml || umounts
+cp -f $RESOURCES_PATH/PlayStation-3-Cell-BE-CPU.gif $CHROOT_PATH/usr/share/ps3linux-install-gui/PlayStation-3-Cell-BE-CPU.gif || umounts
+cp -f $RESOURCES_PATH/playstation-minimalism-1920x1080.jpg $CHROOT_PATH/usr/share/openbox/playstation-minimalism-1920x1080.jpg || umounts
 rm -f $CHROOT_PATH/etc/yum.repos.d/fedora* || umounts
 
 chroot $CHROOT_PATH /usr/bin/systemctl set-default multi-user.target || umounts
@@ -243,7 +300,7 @@ chroot $CHROOT_PATH /usr/bin/systemctl mask systemd-quotacheck.service || umount
 chroot $CHROOT_PATH /usr/bin/systemctl mask quotaon.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl mask systemd-hibernate.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl mask systemd-hybrid-sleep.service || umounts
-chroot $CHROOT_PATH /usr/bin/systemctl mask sytemd-suspend.service || umounts
+chroot $CHROOT_PATH /usr/bin/systemctl mask systemd-suspend.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl mask systemd-hibernate-resume@.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl mask systemd-backlight@.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl mask wacom-inputattach@.service || umounts
@@ -270,10 +327,10 @@ chroot $CHROOT_PATH /usr/bin/systemctl mask ebtables.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl mask rdisc.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl mask debug-shell.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl enable zram-swap.service || umounts
-chroot $CHROOT_PATH /usr/bin/systemctl enable sshd.service || umounts
-chroot $CHROOT_PATH /usr/bin/systemctl enable chronyd.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl enable NetworkManager.service || umounts
 chroot $CHROOT_PATH /usr/bin/systemctl enable NetworkManager-dispatcher.service || umounts
+chroot $CHROOT_PATH /usr/bin/systemctl enable sshd.service || umounts
+chroot $CHROOT_PATH /usr/bin/systemctl enable chronyd.service || umounts
 
 # Unmount virtual filesystems from our ppc64 chroot
 umount $CHROOT_PATH/tmp
@@ -358,7 +415,7 @@ sed -i 's|^root:[^:]*|root:$6$vLkcNQWDPD.b.sYD$IoVAZ/yNz6l/MSb5d1CfzBZqD.9FenbkF
 chmod 000 $CHROOT_PATH/etc/shadow
 
 # Master ISO file from our live ISO directory
-mksquashfs $CHROOT_PATH $LIVE_ISO_PATH/LiveOS/liveroot.img -comp xz -b 1M -Xdict-size 100% -noappend
+mksquashfs $CHROOT_PATH $LIVE_ISO_PATH/LiveOS/liveroot.img -comp lz4 -Xhc -b 128K -noappend
 mkisofs -r -J -V PS3LIVE -o PS3LINUX_Live_ISO.iso $LIVE_ISO_PATH
 
 # Remove directoies used during the build - keep $CHROOT_PATH if requested

@@ -7,6 +7,7 @@ BOOT_DEV=
 ROOT_PART=
 SWAP_PART=
 HOST_NAME="localhost"
+EXCLUDES=plymouth,audit,grubby,policycoreutils,selinux-policy-targeted,ppc64-utils,initial-setup,uboot-images-armv7,uboot-images-armv8,uboot-tools,plymouth-system-theme,xorg-x11-drv-geode,fedora-release,generic-release
 
 # Usage message
 usage() {
@@ -135,22 +136,12 @@ fi
 mkfs -t ext4 /dev/ps3dd$ROOT_PART
 mount -t ext4 /dev/ps3dd$ROOT_PART /mnt/target
 
-# Enable repo for release
-cat >> /etc/yum.repos.d/ps3linux.repo << EOF
-[bulletstorm]
-name=PS3LINUX Bulletstorm - ppc64
-baseurl=https://ps3linux.net/ps3linux-repos/bulletstorm/ppc64/
-enabled=1
-gpgcheck=1
-gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary
-EOF
-
 echo ""
 echo "Building dnf metadata cache. This can take several minutes..."
 echo ""
 
 # Install root file system
-dnf -y --releasever=28 --installroot=/mnt/target --exclude=fedora-release,generic-release install filesystem ps3linux-release
+dnf -y --releasever=28 --exclude=$EXCLUDES --installroot=/mnt/target install filesystem ps3linux-release
 
 # Mount virtual file systems
 rm -f /mnt/target/dev/null
@@ -170,9 +161,6 @@ EOF
 echo "nameserver 8.8.8.8" > /mnt/target/etc/resolv.conf || umounts
 echo "nameserver 8.8.4.4" >> /mnt/target/etc/resolv.conf || umounts
 
-# Install core package group
-dnf -y --installroot=/mnt/target groupinstall core || umounts
-
 # Prepare bootloader config file
 cat > /mnt/target/etc/yaboot.conf << EOF || umounts
 boot=$BOOT_DEV
@@ -180,7 +168,7 @@ partition=$ROOT_PART
 EOF
 
 # Install kernel and additional packages
-dnf -y --installroot=/mnt/target install kernel kernel-core kernel-modules kernel-headers NetworkManager-wifi NetworkManager-tui wpa_supplicant linux-firmware iw rfkill ca-certificates wireless-tools chrony bash-completion nfs-utils vim nano sed || umounts
+dnf -y --exclude=$EXCLUDES --installroot=/mnt/target install basesystem bash coreutils curl dhcp-client dnf-yum e2fsprogs filesystem glibc hostname initscripts iproute iputils kbd less man-db ncurses openssh-server parted passwd procps-ng rootfiles rpm setup shadow-utils sudo systemd util-linux NetworkManager kernel kernel-core kernel-modules kernel-headers NetworkManager-wifi NetworkManager-tui wpa_supplicant linux-firmware iw rfkill ca-certificates wireless-tools chrony bash-completion nfs-utils vim || umounts
 
 # Complete bootloader config file yaboot.conf
 sed -i "s|append=\"\"|append=\"video=ps3fb:mode:1669 root=/dev/ps3dd$ROOT_PART\"|" /mnt/target/etc/yaboot.conf || umounts
@@ -200,7 +188,7 @@ export PS1 EDITOR
 EOF
 
 # Disable selinux
-sed -i 's/SELINUX=enforcing/SELINUX=disabled/g' /mnt/target/etc/selinux/config || umounts
+#sed -i 's/SELINUX=enforcing/SELINUX=disabled/g' /mnt/target/etc/selinux/config || umounts
 
 # Enable ps3vram swap
 echo "ps3vram" > /mnt/target/etc/modules-load.d/ps3vram.conf || umounts
