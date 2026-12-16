@@ -162,6 +162,30 @@ dnf -y --releasever=28 --forcearch=ppc64 --disable-repo=* --enable-repo=fedora -
 
 # Install packages
 chroot $CHROOT_PATH /usr/bin/dnf -y --releasever=28 --forcearch=ppc64 --disablerepo=* --enablerepo=fedora --setopt=install_weak_deps=False --setopt=tsflags=nodocs --exclude=$EXCLUDES install basesystem bash coreutils curl dhcp-client dnf-yum e2fsprogs filesystem glibc hostname initscripts iproute iputils kbd less man-db ncurses openssh-server parted passwd procps-ng rootfiles rpm setup shadow-utils sudo systemd util-linux vim-minimal NetworkManager glx-utils mesa-dri-drivers xorg-x11-drv-ati xorg-x11-drv-fbdev xorg-x11-drv-libinput xorg-x11-drv-nouveau xorg-x11-drv-qxl xorg-x11-drv-wacom xorg-x11-server-Xorg xorg-x11-utils xorg-x11-xauth xorg-x11-xinit udisks2-zram bash-completion nano lynx chrony NetworkManager-wifi NetworkManager-tui wpa_supplicant linux-firmware iw rfkill ca-certificates wireless-tools python3 python3-tkinter tigervnc-server-minimal xorg-x11-xkb-utils xkeyboard-config openbox xorg-x11-fonts-misc dejavu-sans-fonts feh xterm gparted htop terminus-fonts-console || umounts
+
+# Configure PS3LINUX rpm repos for live session
+cat > $CHROOT_PATH/etc/yum.repos.d/ps3linux.repo << EOF || umounts
+[base]
+name=PS3LINUX Base - ppc64
+baseurl=https://ps3linux.net/ps3linux-repos/base/ppc64/
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary
+
+[bulletstorm]
+name=PS3LINUX Bulletstorm - ppc64
+baseurl=https://ps3linux.net/ps3linux-repos/bulletstorm/ppc64/
+enabled=1
+gpgcheck=1
+gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary
+EOF
+
+# Build dnf cache for Base repo; save it for ps3linux-install-gui.py to use during install
+chroot $CHROOT_PATH /usr/bin/mkdir -p /usr/share/ps3linux-install-gui/dnf-cache || umounts
+chroot $CHROOT_PATH /usr/bin/dnf -y --releasever=28 --disablerepo=* --enablerepo=base makecache || umounts
+cp -a $CHROOT_PATH/var/cache/dnf/base* "$CHROOT_PATH/usr/share/ps3linux-install-gui/dnf-cache"/ || umounts
+
+# Clear dnf metadata cache in chroot
 chroot $CHROOT_PATH /usr/bin/dnf clean all || umounts
 
 # Additional configurations for the live session
@@ -190,21 +214,6 @@ RemainAfterExit=yes
 [Install]
 WantedBy=swap.target
 EOF
-cat > $CHROOT_PATH/etc/yum.repos.d/ps3linux.repo << EOF || umounts
-[base]
-name=PS3LINUX Base - ppc64
-baseurl=https://ps3linux.net/ps3linux-repos/base/ppc64/
-enabled=1
-gpgcheck=1
-gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary
-
-[bulletstorm]
-name=PS3LINUX Bulletstorm - ppc64
-baseurl=https://ps3linux.net/ps3linux-repos/bulletstorm/ppc64/
-enabled=1
-gpgcheck=1
-gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary
-EOF
 chroot $CHROOT_PATH /usr/bin/mkdir -p /etc/systemd/system/getty@tty1.service.d || umounts
 cat > $CHROOT_PATH/etc/systemd/system/getty@tty1.service.d/autologin.conf << EOF || umounts
 [Service]
@@ -230,7 +239,7 @@ Section "ServerFlags"
     Option  "StandbyTime" "0"
 EndSection
 EOF
-cat > $CHROOT_PATH/etc/X11/vconsole.conf << EOF || umounts
+cat > $CHROOT_PATH/etc/vconsole.conf << EOF || umounts
 FONT="ter-124n"
 KEYMAP="us"
 EOF
@@ -264,12 +273,10 @@ chroot $CHROOT_PATH /usr/bin/echo "ps3vram" > $CHROOT_PATH/etc/modules-load.d/ps
 chroot $CHROOT_PATH /usr/bin/echo "export PS1='\[\e[01;31m\]\h\[\e[01;34m\] \w $\[\e[00m\] '" >> $CHROOT_PATH/root/.bashrc || umounts
 chroot $CHROOT_PATH /usr/bin/echo 'KERNEL=="ps3vram", ACTION=="add", RUN+="/sbin/mkswap /dev/ps3vram", RUN+="/sbin/swapon -p 200 /dev/ps3vram"' > $CHROOT_PATH/etc/udev/rules.d/10-ps3vram.rules || umounts
 chroot $CHROOT_PATH /usr/bin/mkdir -p /mnt/target || umounts
-chroot $CHROOT_PATH /usr/bin/mkdir -p /usr/share/ps3linux-install-gui || umounts
 chroot $CHROOT_PATH /usr/bin/mkdir -p /usr/share/openbox || umounts
 chroot $CHROOT_PATH /usr/bin/chmod 0755 /usr/sbin/zram-swap.sh || umounts
 chroot $CHROOT_PATH /usr/bin/ssh-keygen -A || umounts
 cp -f $RESOURCES_PATH/RPM-GPG-KEY-ps3linux-primary $CHROOT_PATH/etc/pki/rpm-gpg/RPM-GPG-KEY-ps3linux-primary || umounts
-cp -f $RESOURCES_PATH/ps3linux-install.sh $CHROOT_PATH/usr/sbin/ps3linux-install.sh || umounts
 cp -f $RESOURCES_PATH/ps3linux-install-gui.py $CHROOT_PATH/usr/sbin/ps3linux-install-gui.py || umounts
 cp -f $RESOURCES_PATH/ps3linux-install-vnc.sh $CHROOT_PATH/usr/sbin/ps3linux-install-vnc.sh || umounts
 cp -f $RESOURCES_PATH/rc.xml $CHROOT_PATH/etc/xdg/openbox/rc.xml || umounts

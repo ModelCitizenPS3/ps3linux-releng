@@ -13,7 +13,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from functools import partial
 
-UI_FONT_SIZE = 13
+UI_FONT_SIZE = 12
 DISK = "/dev/ps3dd"
 AUTO_SWAP_PART = 1
 AUTO_ROOT_PART = 2
@@ -71,13 +71,12 @@ SERVICE_ACTIONS = [
 ]
 DOWNLOAD_RE = re.compile(r"^\((\d+)/(\d+)\):")
 INSTALL_RE = re.compile(r"^\s*(?:Installing|Upgrading|Reinstalling)\s*:.*?(\d+)/(\d+)\s*$")
-
+SEED_DIR = os.path.join(IMAGE_DIR, "dnf-cache")
 
 class CommandError(Exception):
     pass
 
 def apply_fonts(size):
-    """Set the size of every standard Tk font."""
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont",
                  "TkHeadingFont", "TkCaptionFont", "TkTooltipFont",
                  "TkFixedFont"):
@@ -161,8 +160,7 @@ def check_disk_unused():
             for line in f:
                 fields = line.split()
                 if fields and fields[0].startswith(DISK):
-                    raise CommandError("%s is in use (see %s)."
-                                       % (fields[0], path))
+                    raise CommandError("%s is in use (see %s)." % (fields[0], path))
 
 def create_partitions():
     run(["swapoff", "-a"])
@@ -218,8 +216,6 @@ def finish_yaboot_conf(path, state):
         f.write(new_text)
 
 def join_lines(*items):
-    """join_lines("a", "b") returns "a\\nb\\n". The *items parameter collects
-    any number of positional arguments into a tuple."""
     return "\n".join(items) + "\n"
 
 def target_path(relative):
@@ -235,9 +231,6 @@ def write_file(relative, text, append=False):
         f.write(text)
 
 def fake_dnf_output():
-    """Used in --dry-run mode to imitate dnf. A function containing "yield"
-    is a GENERATOR: it hands back one value at a time, pausing between
-    them, a lot like a lazy Java Iterator."""
     total = 12
     for i in range(1, total + 1):
         yield "(%d/%d): fake-package-%d.ppc64.rpm  1.2 MB/s | 1.0 MB  00:01" \
@@ -247,8 +240,6 @@ def fake_dnf_output():
               % (i, i, total)
 
 def run_streaming(cmd, on_line):
-    """Like run(), but calls on_line(text) for each line as it is printed,
-    instead of waiting until the command ends."""
     print("+", " ".join(cmd))
     if DRY_RUN:
         for line in fake_dnf_output():
@@ -256,13 +247,8 @@ def run_streaming(cmd, on_line):
             time.sleep(0.15)
         return
 
-    # deque(maxlen=25) is a list that silently drops its oldest item when
-    # full, so it always holds the last 25 lines. They go in the error message.
     tail = collections.deque(maxlen=25)
 
-    # dnf is a Python program. Python buffers stdout in big blocks when it
-    # is a pipe, so we would see nothing for minutes. PYTHONUNBUFFERED=1
-    # turns that off. dict(a, KEY=value) copies dict a with one key added.
     env = dict(os.environ, PYTHONUNBUFFERED="1")
 
     with open(LOG_PATH, "a") as log:
@@ -271,9 +257,6 @@ def run_streaming(cmd, on_line):
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT,
                                 universal_newlines=True, env=env)
-        # Iterating over the pipe yields one line at a time. With
-        # universal_newlines a bare "\r" also ends a line, which is what
-        # progress meters use.
         for line in proc.stdout:
             line = line.rstrip()
             log.write(line + "\n")
@@ -286,22 +269,31 @@ def run_streaming(cmd, on_line):
         raise CommandError("%s failed (exit status %d):\n%s"
                            % (cmd[0], proc.returncode, "\n".join(tail)))
 
-
 class Installation:
     """Everything done to the new system, one method per step. Contains no
     GUI code: it reports progress through two callbacks it is given."""
 
     def __init__(self, state, on_progress, on_detail):
         self.state = state
-        self.on_progress = on_progress    # on_progress(fraction 0.0 - 1.0)
-        self.on_detail = on_detail        # on_detail("text")
-        self.mounted = []                 # what we mounted, oldest first
+        self.on_progress = on_progress
+        self.on_detail = on_detail
+        self.mounted = []
+
+    def seed_dnf_cache(self):
+        if not os.path.isdir(SEED_DIR):
+            self.on_detail("No pre-built package cache found.")
+            return
+        dest = target_path("var/cache/dnf")
+        if not DRY_RUN:
+            os.makedirs(dest, exist_ok=True)
+        run(["cp", "-a", SEED_DIR + "/.", dest])
 
     def steps(self):
         """(description, weight, function) for each step, in order. Each
         function is a bound method: it remembers which object it belongs to."""
         return [
             ("Mounting the new root filesystem", 1, self.mount_target),
+            ("Preparing the package cache", 2, self.seed_dnf_cache),
             ("Installing the base system", 10, self.install_base),
             ("Mounting virtual filesystems", 1, self.mount_virtual),
             ("Writing early configuration files", 1, self.write_early_config),
@@ -315,22 +307,18 @@ class Installation:
             ("Unmounting the new system", 3, self.finish),
         ]
 
-    # ----- mounting -----
-
     def mount(self, args, target):
-        run(["mount"] + args + [target])     # list + list joins them
+        run(["mount"] + args + [target])
         self.mounted.append(target)
 
     def unmount_all(self, ignore_errors=False):
-        # Newest first, so nested mounts (dev/pts inside dev) come off in
-        # the right order. mounted[-1] is the last element.
         while self.mounted:
             target = self.mounted[-1]
             try:
                 run(["umount", target])
             except CommandError:
                 if not ignore_errors:
-                    raise            # a bare "raise" re-raises the error
+                    raise
             self.mounted.pop()
 
     def mount_target(self):
@@ -339,15 +327,11 @@ class Installation:
         self.mount(["-t", "ext4", part_dev(self.state["root_part"])], TARGET)
 
     def mount_virtual(self):
-        # Removing a stray /dev/null file keeps the bind mount clean,
-        # as the shell script did.
         null = target_path("dev/null")
         if not DRY_RUN and os.path.exists(null):
             os.remove(null)
         for args, relative in VIRTUAL_MOUNTS:
             self.mount(args, target_path(relative))
-
-    # ----- dnf -----
 
     def dnf(self, args):
         run_streaming(["dnf", "-y"] + args, self._on_dnf_line)
@@ -379,10 +363,7 @@ class Installation:
     def clean_dnf(self):
         run(["dnf", "--installroot=" + TARGET, "clean", "all"])
 
-    # ----- configuration files -----
-
     def write_early_config(self):
-        """Files that must exist BEFORE the kernel package is installed."""
         root = self.state["root_part"]
         swap = self.state["swap_part"]
         write_file("etc/fstab", join_lines(
@@ -444,8 +425,6 @@ class Installation:
             self.on_progress(number / len(SERVICE_ACTIONS))
 
     def set_root_password(self):
-        # The password travels on standard input, NOT in the command line,
-        # so it cannot appear in the console echo, the process list or any log.
         run(["chroot", TARGET, "/usr/sbin/chpasswd"],
             input_text="root:%s\n" % self.state["root_password"])
 
@@ -569,7 +548,6 @@ class Banner(tk.Canvas):
 
         self.create_text(width - 30, height // 2, text=text, anchor="e", fill="white", font=("sans", 28, "bold"))
 
-
 class RootPasswordPage(Page):
     title = "Root password"
     next_label = "Install"
@@ -622,21 +600,19 @@ class RootPasswordPage(Page):
         self.state["root_password"] = self.password.get()
         return True
 
-
 class InstallPage(Page):
     title = "Installing"
     next_label = "Reboot"
 
     def __init__(self, parent, state):
         super().__init__(parent, state)
-        # Declare every field here so the class's data is visible in one place.
         self.running = False
         self.succeeded = False
         self.started = 0.0
-        self.messages = queue.Queue()      # worker thread -> GUI
+        self.messages = queue.Queue()
         self.installation = None
-        self._step_start = 0.0             # where the current step begins (0-1)
-        self._step_share = 0.0             # how much of the bar it covers (0-1)
+        self._step_start = 0.0
+        self._step_share = 0.0
 
         center = ttk.Frame(self)
         center.pack(expand=True)
@@ -651,11 +627,8 @@ class InstallPage(Page):
         self.detail.pack(pady=(8, 0))
         self.elapsed = ttk.Label(center, text="Elapsed: 0:00")
         self.elapsed.pack(pady=(4, 0))
-        # Not packed until something goes wrong.
         self.error_label = ttk.Label(center, wraplength=700, justify="left",
                                      foreground="#a00000")
-
-    # ----- Page interface -----
 
     def can_go_back(self):
         return not self.running and not self.succeeded
@@ -668,7 +641,6 @@ class InstallPage(Page):
             self._start()
 
     def validate(self):
-        """Called when the user presses Reboot."""
         try:
             run(REBOOT_COMMAND)
         except CommandError as error:
@@ -676,24 +648,19 @@ class InstallPage(Page):
             return False
         return True
 
-    # ----- starting -----
-
     def _start(self):
         self.running = True
-        self.state["install_started"] = True    # see PartitionPage.validate
-        self.messages = queue.Queue()           # fresh queue for each attempt
+        self.state["install_started"] = True
+        self.messages = queue.Queue()
         self.error_label.pack_forget()
         self.status.config(text="Starting...")
         self.detail.config(text="")
         self.bar["value"] = 0
         self.started = time.time()
-        self.installation = Installation(self.state, self._inner_progress,
-                                         self._detail)
+        self.installation = Installation(self.state, self._inner_progress, self._detail)
         threading.Thread(target=self._worker, daemon=True).start()
         self.after(250, self._poll)
-        self.notify_change()                    # Back and Next become ghosted
-
-    # ----- runs in the BACKGROUND THREAD (never touch widgets here) -----
+        self.notify_change()
 
     def _inner_progress(self, fraction):
         overall = self._step_start + self._step_share * fraction
@@ -705,8 +672,6 @@ class InstallPage(Page):
     def _worker(self):
         try:
             steps = self.installation.steps()
-            # A generator expression: like a list comprehension, but it
-            # feeds sum() one value at a time instead of building a list.
             total = sum(step[1] for step in steps)
             finished = 0
             for number, (description, weight, function) in enumerate(
@@ -720,18 +685,10 @@ class InstallPage(Page):
                 self.messages.put(("progress", 100.0 * finished / total))
             self.messages.put(("done",))
         except Exception as error:
-            # Release the mounts BEFORE telling the GUI, so they are free
-            # by the time the user can press Back.
             self.installation.unmount_all(ignore_errors=True)
             self.messages.put(("error", str(error)))
 
-    # ----- runs in the GUI THREAD -----
-
     def _poll(self):
-        # dnf can print hundreds of lines a second, and every label update
-        # must be redrawn and sent over VNC. So drain the queue, keep only
-        # the NEWEST message of each kind (a later one overwrites an earlier
-        # one in the dict), and update each widget once per poll.
         latest = {}
         while True:
             try:
@@ -753,8 +710,6 @@ class InstallPage(Page):
             self._finish(False, latest["error"][1])
             return
 
-        # divmod(125, 60) returns the tuple (2, 5): minutes and seconds,
-        # which fits the two %d fields.
         minutes_seconds = divmod(int(time.time() - self.started), 60)
         self.elapsed.config(text="Elapsed: %d:%02d" % minutes_seconds)
         self.after(250, self._poll)
@@ -767,7 +722,6 @@ class InstallPage(Page):
             self.status.config(text="Installation complete.")
             self.detail.config(text="PS3 Linux is installed. "
                                     "You may reboot your PlayStation 3.")
-            # pop(key, None) removes the key and doesn't mind if it is absent.
             self.state.pop("root_password", None)
         else:
             self.status.config(text="The installation failed.")
@@ -844,12 +798,10 @@ class PartitionPage(Page):
             self.details.pack_forget()
         self.notify_change()
 
-
     def _on_text_change(self):
         root, swap = self._numbers()
         if root is not None and swap is not None and root == swap:
-            self.preview.config(text="Root and swap must be different "
-                                "partitions.")
+            self.preview.config(text="Root and swap must be different partitions.")
         else:
             root_text = "/dev/ps3dd%d" % root if root else "?"
             swap_text = "/dev/ps3dd%d" % swap if swap else "?"
@@ -909,23 +861,18 @@ class PartitionPage(Page):
         self.wait_window(dialog)
         return dialog.success
 
-
 class WelcomePage(Page):
     title = ""
 
     def __init__(self, parent, state):
         super().__init__(parent, state)
-
         center = ttk.Frame(self)
         center.pack(expand=True)
-
         self.cell_image = self._load_image(CELL_IMAGE)
-
         if self.cell_image is not None:
             ttk.Label(center, image=self.cell_image).pack()
         else:
             ttk.Label(center, text="[ Cell Broadband Engine ]").pack()
-
         ttk.Label(center, wraplength=520, justify="center",
                   text="Welcome to PS3 Linux.\n\n"
                   "This program will guide you through installing "
@@ -933,12 +880,10 @@ class WelcomePage(Page):
 
     @staticmethod
     def _load_image(path):
-        """Return a PhotoImage for path, or None if it can't be loaded."""
         try:
             return tk.PhotoImage(file=path)
         except tk.TclError:
             return None
-
 
 class NetworkPage(Page):
     title = "Network"
@@ -950,37 +895,28 @@ class NetworkPage(Page):
 
     def __init__(self, parent, state):
         super().__init__(parent, state)
-
         intro = ttk.Frame(self)
         intro.pack(anchor="w", padx=30, pady=(25, 0))
-
         icon = tk.Canvas(intro, width=48, height=48, highlightthickness=0)
         icon.create_rectangle(6, 6, 42, 30, fill="#8a8d93", outline="#333333")
         icon.create_rectangle(10, 10, 38, 26, fill="#3d6fa5", outline="")
         icon.create_rectangle(20, 30, 28, 36, fill="#8a8d93", outline="")
         icon.create_rectangle(14, 36, 34, 40, fill="#8a8d93", outline="#333333")
         icon.pack(side="left")
-
         ttk.Label(intro, wraplength=340, justify="left",
                   text="Please name this computer. The hostname identifies "
-                  "the computer on a network.").pack(side="left",
-                                                     padx=(12, 0))
-
+                  "the computer on a network.").pack(side="left", padx=(12, 0))
         row = ttk.Frame(self)
         row.pack(anchor="w", padx=30, pady=(12, 0))
         ttk.Label(row, text="Hostname:").pack(side="left")
         self.hostname = tk.StringVar(value="localhost")
         self.entry = ttk.Entry(row, textvariable=self.hostname, width=32)
         self.entry.pack(side="left", padx=(8, 0))
-
         box = ttk.LabelFrame(self, text="PS3 firmware")
         box.pack(anchor="w", fill="x", padx=30, pady=(30, 0))
-
         ttk.Label(box, text="Which firmware is this PS3 running?").pack(
                 anchor="w", padx=10, pady=(8, 4))
-
         self.firmware = tk.StringVar(value="")
-
         for label, value in self.FIRMWARE_CHOICES:
             ttk.Radiobutton(box, text=label, value=value,
                             variable=self.firmware,
@@ -1000,29 +936,23 @@ class NetworkPage(Page):
         self.state["firmware"] = self.firmware.get()
         return True
 
-
 class Installer(tk.Tk):
     PAGES = [WelcomePage, NetworkPage, PartitionPage, RootPasswordPage, InstallPage]
-
     def __init__(self):
         super().__init__(className="ps3installer")
         apply_fonts(UI_FONT_SIZE)
         self.geometry("800x600")
         self.resizable(False, False)
         self.state = {}
-
         Banner(self).pack(fill="x")
-
         self.body = ttk.Frame(self)
         self.body.pack(fill="both", expand=True)
-
         bar = ttk.Frame(self)
         bar.pack(fill="x", padx=10, pady=10)
         self.back = ttk.Button(bar, text="Back", command=self.go_back)
         self.back.pack(side="left")
         self.next = ttk.Button(bar, text="Next", command=self.go_next)
         self.next.pack(side="right")
-
         self.pages = [P(self.body, self.state) for P in self.PAGES]
         for page in self.pages:
             page.on_change = self.update_buttons
@@ -1056,7 +986,6 @@ class Installer(tk.Tk):
 
     def go_back(self):
         self.show(self.index - 1)
-
 
 if __name__ == "__main__":
     Installer().mainloop()
